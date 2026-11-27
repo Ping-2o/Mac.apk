@@ -763,7 +763,16 @@ public final class ActivityHost {
     private static void deliverNewIntent(final Activity a, final Intent intent, String why) {
         NativeLog.i(TAG, "startActivity " + a.getClass().getName() + " -> onNewIntent (" + why + ")");
         final Runnable deliver = () -> {
-            runTolerant(a, "onNewIntent", new Class<?>[] { Intent.class }, new Object[] { intent });
+            // AOSP 15's ActivityThread.deliverNewIntent dispatches through the
+            // CALLER-AWARE overload (its @CallSuper default body is
+            // setIntent(intent); setCaller(caller); onNewIntent(intent)) --
+            // legacy-only dispatch left getIntent() pointing at the ORIGINAL
+            // launch intent after every in-app singleTop re-launch, while a
+            // device shows the delivered one. Caller is null (no ComponentCaller
+            // record; same as a device outside a caller-aware delivery).
+            runTolerant(a, "onNewIntent",
+                    new Class<?>[] { Intent.class, android.app.ComponentCaller.class },
+                    new Object[] { intent, null });
             NativeLog.i(TAG, "onNewIntent delivered to " + a.getClass().getName() + " (getIntent() is the new intent: "
                 + (a.getIntent() == intent) + ", data: " + (intent.getData() != null) + ")");
         };
@@ -1130,8 +1139,19 @@ public final class ActivityHost {
             disp = "DELIVER_TO_TOP";
             final boolean wasResumed = currentActivityResumed;
             if (wasResumed) pauseForNewTop(top);
+            // Dispatch through the CALLER-AWARE overload, exactly as AOSP 15's
+            // ActivityThread.deliverNewIntent does: its @CallSuper default body
+            // is setIntent(intent); setCaller(caller); onNewIntent(intent), so
+            // getIntent() reflects this delivery afterwards (apps overriding
+            // only the legacy method still receive it via the super call).
+            // Mac.apk records no ComponentCaller for a cross-app arrival, so
+            // the caller is null -- getCurrentCaller() throws for it, which is
+            // the same IllegalStateException a device throws outside a
+            // delivery, and the pre-fix behaviour was identical (legacy
+            // dispatch never touched the caller either).
             Runnable deliver = () -> runTolerant(top, "onNewIntent",
-                    new Class<?>[] { Intent.class }, new Object[] { intent });
+                    new Class<?>[] { Intent.class, android.app.ComponentCaller.class },
+                    new Object[] { intent, null });
             if (wasResumed) restoreTop(top, deliver);
             else deliver.run();
             try { NativeCocoa.moveTaskToFront(); } catch (Throwable ignored) {}

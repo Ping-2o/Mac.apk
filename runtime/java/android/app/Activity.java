@@ -5177,9 +5177,19 @@ public class Activity extends ContextThemeWrapper
     }
 
     /** AOSP onNewIntent(Intent, ComponentCaller): the caller-aware overload.
-     *  AOSP's default body calls the legacy onNewIntent(Intent) so an app that
-     *  only overrode the old one still sees the intent. */
+     *  AOSP's default body (android15 Activity.java) is
+     *  {@code setIntent(intent); setCaller(caller); onNewIntent(intent);} --
+     *  setIntent INCLUDED, which is what makes getIntent() reflect the most
+     *  recent delivery from then on (a device's ActivityThread.deliverNewIntent
+     *  dispatches through THIS overload). The setIntent line is load-bearing:
+     *  ActivityHost used to dispatch the LEGACY onNewIntent(Intent) only, so
+     *  getIntent() kept returning the original launch intent after a deep link
+     *  like com.grokapp://login was delivered -- an app that reads getIntent()
+     *  in onResume or later saw the stale one where a device shows the new
+     *  intent. Apps that only overrode the legacy method still see it via the
+     *  super call below. */
     public void onNewIntent(Intent intent, ComponentCaller caller) {
+        setIntent(intent);
         mCurrentCaller = caller;
         onNewIntent(intent);
     }
