@@ -3495,18 +3495,28 @@ public final class ActivityHost {
                 className = target;
             }
         }
-        Class<?> cls;
+        Activity activity;
         try {
-            cls = Class.forName(className, true, appCl);
+            ClassLoader cl = (appCl != null) ? appCl : ActivityHost.class.getClassLoader();
+            android.app.AppComponentFactory factory =
+                android.app.ActivityThread.currentActivityThread().macapkGetAppFactory();
+            activity = factory.instantiateActivity(cl, className, intent);
+            if (activity == null) {
+                NativeLog.e(TAG, "startActivity: instantiateActivity returned null for " + className);
+                return;
+            }
         } catch (ClassNotFoundException e) {
             NativeLog.e(TAG, "startActivity: class not found: " + className);
             return;
-        }
-        if (!Activity.class.isAssignableFrom(cls)) {
+        } catch (ClassCastException e) {
             NativeLog.e(TAG, "startActivity: target doesn't extend Activity: " + className);
             return;
+        } catch (Throwable t) {
+            NativeLog.e(TAG, "startActivity construct failed for " + className + ": " + t);
+            t.printStackTrace();
+            return;
         }
-        Activity activity;
+        Class<?> cls = activity.getClass();
         android.content.pm.ActivityInfo launchAi = null;
         if (WINDOW_ACTIVITY_ON) {
             // Window policy phase 3: AOSP's order is PAUSE, then launch -- the
@@ -3519,13 +3529,6 @@ public final class ActivityHost {
             // 2026-09-25.md R8, the skeptic's reorder). Construction still comes
             // first, so a class that cannot be constructed never pauses the
             // activity underneath; an attach that throws resumes it again.
-            try {
-                activity = (Activity) cls.getDeclaredConstructor().newInstance();
-            } catch (Throwable t) {
-                NativeLog.e(TAG, "startActivity construct failed for " + className + ": " + t);
-                t.printStackTrace();
-                return;
-            }
             try { launchAi = app.getPackageManager().getActivityInfo(cn, 0); }
             catch (Throwable t) { launchAi = null; }
             if (outgoingResumed) pauseForNewTop(outgoing);
@@ -3541,7 +3544,6 @@ public final class ActivityHost {
             }
         } else {
             try {
-                activity = (Activity) cls.getDeclaredConstructor().newInstance();
                 activity.macapkSetReferrer(referrer);
                 activity.macapkAttach(app, intent);
             } catch (Throwable t) {

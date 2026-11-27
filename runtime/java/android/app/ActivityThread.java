@@ -124,6 +124,29 @@ public final class ActivityThread {
         return mInitialApplication;
     }
 
+    /** Ensure LoadedApk (and its AppComponentFactory) is bound for this process
+     *  even when MACAPK_ACTIVITYTHREAD_LAUNCH is off, so component construction
+     *  (custom Application, ContentProviders, Activities, Services, Receivers)
+     *  and Instrumentation.getFactory() always use the manifest's factory. */
+    public LoadedApk macapkEnsureLoadedApk(String packageName, String appClassName,
+                                           String appComponentFactoryName,
+                                           ClassLoader cl) {
+        if (mBoundLoadedApk != null) return mBoundLoadedApk;
+        LoadedApk apk = new LoadedApk(this, packageName, appClassName,
+                                      appComponentFactoryName, cl);
+        mBoundLoadedApk = apk;
+        String proc = com.macapk.loader.Boot.processName();
+        mBoundProcessName = proc != null ? proc : packageName;
+        return apk;
+    }
+
+    /** Return the active AppComponentFactory for the bound package, or
+     *  AppComponentFactory.DEFAULT when none is bound yet. */
+    public AppComponentFactory macapkGetAppFactory() {
+        LoadedApk apk = mBoundLoadedApk;
+        return apk != null ? apk.getAppFactory() : AppComponentFactory.DEFAULT;
+    }
+
     /** Application.attach is package-private in android.app (AOSP
      *  Application.java:345), so com.macapk.loader.Boot cannot call it directly.
      *  This is the bridge, and it exists so the ATTACH-time stack also carries

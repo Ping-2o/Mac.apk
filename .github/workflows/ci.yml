@@ -1,0 +1,170 @@
+# CI for Mac.apk.
+#
+# Two jobs, deliberately asymmetric:
+#
+#   java    -- ubuntu-latest, ~1x cost. Compiles the whole Java layer
+#              (runtime/java/, java_base_patch, jdk_unsupported_patch,
+#              net_spi) on Temurin JDK 21 with --release 21 -- exactly the
+#              javac steps runtime/scripts/build.sh and
+#              debug/build_java_only.sh run, minus the jar staging and the
+#              build-id restamp (nothing here consumes them) -- then runs the
+#              bare-JVM debug tests against the compiled classes.
+#              MACAPK_LOG_LEVEL=99 keeps NativeLog's native print() off a
+#              JVM that has no native runtime; see NativeLog.java.
+#
+#   macos   -- macos-26 (Apple Silicon, deployment target 26.0 per
+#              runtime/CMakeLists.txt). Full native runtime + launcher
+#              bundle, the way a contributor's `runtime/scripts/build.sh`
+#              runs it. Skipped when the push only touches docs, since no
+#              byte of the build reads them. Homebrew supplies the keg
+#              dependencies (cmake, openjdk@21, capstone, apktool, ccache,
+#              libpng, libvpx); JAVA_HOME is UNSET on every build step so
+#              debug/jdk25_select.sh and runtime/CMakeLists.txt both land on
+#              the brew openjdk@21 instead of whatever JDK the runner image
+#              exports. The ~48 MB framework-res platform apk is cached on
+#              scripts/build_framework_res.sh (build.sh rebuilds it from the
+#              ~23 MB AOSP fetch on a miss, using apktool's bundled aapt2).
+#
+# Smoke tests in both jobs: debug/AppComponentFactoryTest.java (the
+# AppComponentFactory construction pipeline) and headless
+# debug/LayerColorFilterTest.java. The macos job runs them against the jars
+# the macOS build just produced, so the same sources are checked against the
+# toolchain that ships.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    name: Java framework + loader (ubuntu, fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Compile runtime Java, java_base_patch, jdk_unsupported_patch, net_spi
+        run: |
+          mkdir -p ci-out/classes ci-out/jbp ci-out/jup ci-out/netspi ci-out/test
+          find runtime/java -name '*.java' ! -path '* [2-9].java' | sort > ci-out/.java.list
+          javac --release 21 -Xlint:-options \
+              -cp thirdparty/apache-http-legacy/org.apache.http.legacy.jvm.jar \
+              -d ci-out/classes @ci-out/.java.list
+          javac --patch-module java.base=runtime/java_base_patch -d ci-out/jbp \
+              $(find runtime/java_base_patch -name '*.java')
+          javac --patch-module jdk.unsupported=runtime/jdk_unsupported_patch -d ci-out/jup \
+              $(find runtime/jdk_unsupported_patch -name '*.java')
+          find runtime/net_spi -name '*.java' | sort > ci-out/.netspi.list
+          javac -d ci-out/netspi -Xlint:-options @ci-out/.netspi.list
+
+      - name: Compile the bare-JVM debug tests
+        run: |
+          javac -cp ci-out/classes -d ci-out/test \
+              debug/AppComponentFactoryTest.java debug/LayerColorFilterTest.java
+
+      - name: Run AppComponentFactoryTest + LayerColorFilterTest headless
+        run: |
+          MACAPK_LOG_LEVEL=99 java -Djava.awt.headless=true \
+              -cp ci-out/test:ci-out/classes AppComponentFactoryTest
+          MACAPK_LOG_LEVEL=99 java -Djava.awt.headless=true \
+              -cp ci-out/test:ci-out/classes LayerColorFilterTest
+
+  macos:
+    name: Native runtime + launcher bundle (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect docs-only change
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$(git diff --name-only "$BASE" "${{ github.sha }}" -- ':!docs' ':!*.md')" ]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Homebrew dependencies
+        if: steps.changes.outputs.docs_only != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: brew install cmake openjdk@21 capstone apktool ccache libpng libvpx
+
+      - name: Cache framework-res API-36 platform apk
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: thirdparty/framework-res/framework-res-api36.apk
+          key: framework-res-api36-${{ hashFiles('scripts/build_framework_res.sh') }}
+
+      - name: Cache ccache
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-macos26-${{ github.sha }}
+          restore-keys: ccache-macos26-
+
+      - name: Build runtime (native binary + framework/loader jars)
+        if: steps.changes.outputs.docs_only != 'true'
+        env:
+          MACAPK_NO_BUNDLE_SYNC: 1
+        run: |
+          unset JAVA_HOME
+          export PATH="/opt/homebrew/opt/ccache/libexec:$PATH"
+          ccache --max-size=2G >/dev/null 2>&1 || true
+          runtime/scripts/build.sh
+
+      - name: Build launcher bundle
+        if: steps.changes.outputs.docs_only != 'true'
+        run: |
+          unset JAVA_HOME
+          scripts/build_launcher.sh
+
+      - name: Audit bundle self-containment
+        if: steps.changes.outputs.docs_only != 'true'
+        run: scripts/audit_bundle_deps.sh build/Mac.apk.app
+
+      - name: Smoke tests against the freshly built jars
+        if: steps.changes.outputs.docs_only != 'true'
+        run: |
+          unset JAVA_HOME
+          JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
+          mkdir -p ci-out/test
+          "$JAVA_HOME/bin/javac" -cp runtime/build/lib/android-framework.jar -d ci-out/test \
+              debug/AppComponentFactoryTest.java debug/LayerColorFilterTest.java
+          MACAPK_LOG_LEVEL=99 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
+              -cp ci-out/test:runtime/build/lib/android-framework.jar AppComponentFactoryTest
+          MACAPK_LOG_LEVEL=99 "$JAVA_HOME/bin/java" -Djava.awt.headless=true \
+              -cp ci-out/test:runtime/build/lib/android-framework.jar LayerColorFilterTest
+          test -d build/Mac.apk.app
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Mac.apk.app/Contents/Info.plist
+
+      - name: ccache stats
+        if: steps.changes.outputs.docs_only != 'true'
+        run: ccache --show-stats || true

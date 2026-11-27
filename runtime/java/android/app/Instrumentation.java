@@ -295,6 +295,7 @@ public class Instrumentation {
      *  nativeLibraryDir, which Boot documents cocos2d-x as depending on. The
      *  construction chain must never touch Application or PackageManager. */
     private AppComponentFactory getFactory(String pkg) {
+        if (pkg != null && pkg.isEmpty()) pkg = null;
         LoadedApk apk = (mThread != null) ? mThread.peekPackageInfo(pkg) : null;
         if (apk != null) return apk.getAppFactory();
         return AppComponentFactory.DEFAULT;
@@ -349,21 +350,15 @@ public class Instrumentation {
         return activity;
     }
     /** AOSP newActivity(ClassLoader, className, Intent): the loader-based
-     *  overload used by ActivityThread. */
+     *  overload used by ActivityThread, routed through AppComponentFactory. */
     public Activity newActivity(ClassLoader cl, String className, Intent intent)
             throws ClassNotFoundException, IllegalAccessException, InstantiationException {
-        Class<?> clazz = cl.loadClass(className);
-        Activity activity;
-        try {
-            activity = (Activity) clazz.getDeclaredConstructor().newInstance();
-        } catch (InstantiationException ie) {
-            throw ie;
-        } catch (IllegalAccessException iae) {
-            throw iae;
-        } catch (Exception e) {
-            throw new InstantiationException(e.toString());
+        String pkg = (intent != null && intent.getComponent() != null)
+                ? intent.getComponent().getPackageName() : null;
+        Activity activity = getFactory(pkg).instantiateActivity(cl, className, intent);
+        if (activity != null) {
+            activity.macapkAttach(Application.macapk_get(), intent);
         }
-        activity.macapkAttach(Application.macapk_get(), intent);
         return activity;
     }
 

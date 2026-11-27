@@ -14,14 +14,10 @@
 // NoSuchMethodError the first time anything invokes it.
 //
 // Previously this was a v1.0.92 auto-generated empty stub (ctor only, zero
-// methods). Mac.apk's own loader (ActivityHost.performLaunch, Boot's
-// Application/ContentProvider bring-up, ServiceRegistry) still does direct
-// reflection today rather than consulting this factory or parsing the
-// manifest's android:appComponentFactory attribute -- routing those call
-// sites through here, and reading the manifest attribute, is a separate,
-// larger cross-file change tracked outside this file. This class itself is
-// now filled in to be AOSP-correct and safe to route through once that
-// lands.
+// methods). LoadedApk, ActivityThread, Instrumentation, Boot, ActivityHost,
+// ServiceRegistry, and Context route Application, Activity, ContentProvider,
+// Service, and BroadcastReceiver instantiation through the active
+// AppComponentFactory resolved from <application android:appComponentFactory>.
 //
 // Ref: https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/main/core/java/android/app/AppComponentFactory.java
 package android.app;

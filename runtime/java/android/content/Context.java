@@ -2568,10 +2568,11 @@ public abstract class Context {
             try {
                 ClassLoader cl = com.macapk.loader.ActivityHost.macapkAppClassLoader();
                 if (cl == null) cl = Context.class.getClassLoader();
-                Class<?> c = Class.forName(className, true, cl);
-                if (!android.content.BroadcastReceiver.class.isAssignableFrom(c)) return;
-                android.content.BroadcastReceiver r = (android.content.BroadcastReceiver)
-                        c.getDeclaredConstructor().newInstance();
+                android.content.BroadcastReceiver r = android.app.ActivityThread
+                        .currentActivityThread()
+                        .macapkGetAppFactory()
+                        .instantiateReceiver(cl, className, delivered);
+                if (r == null) return;
                 // Same PendingResult contract on the manifest path (AOSP's
                 // ReceiverDispatcher does not distinguish).
                 try { r.setPendingResult(new android.content.BroadcastReceiver.PendingResult(

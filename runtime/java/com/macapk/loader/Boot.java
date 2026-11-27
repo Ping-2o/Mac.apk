@@ -2246,21 +2246,59 @@ public final class Boot {
                     if (System.getenv("MACAPK_PAIRIP_POOLDUMP") != null) {
                         macapkStartPoolDump(appCl);
                     }
-                    if (manifest.applicationClass != null && !manifest.applicationClass.isEmpty()) {
-                        try {
-                            appClass = CLINIT_PAD > 0
-                                ? macapkClinitPad(manifest.applicationClass, appCl, CLINIT_PAD)
-                                : Class.forName(manifest.applicationClass, true, appCl);
-                            if (!Application.class.isAssignableFrom(appClass)) {
-                                NativeLog.w(TAG, "Application class " + manifest.applicationClass +
-                                                  " does not extend android.app.Application; falling back");
-                                appClass = Application.class;
+                    android.app.LoadedApk loadedApk =
+                        android.app.ActivityThread.currentActivityThread()
+                            .macapkEnsureLoadedApk(manifest.packageName,
+                                                   manifest.applicationClass,
+                                                   manifest.appComponentFactory,
+                                                   appCl);
+                    android.app.AppComponentFactory appFactory = loadedApk.getAppFactory();
+                    if (CLINIT_PAD <= 0 && appFactory != android.app.AppComponentFactory.DEFAULT) {
+                        String appClassName = manifest.applicationClass;
+                        if (appClassName == null || appClassName.isEmpty()) {
+                            appClassName = "android.app.Application";
+                        } else {
+                            try {
+                                Class<?> probe = appCl.loadClass(appClassName);
+                                if (!Application.class.isAssignableFrom(probe)) {
+                                    NativeLog.w(TAG, "Application class " + appClassName
+                                              + " does not extend android.app.Application; falling back");
+                                    appClassName = "android.app.Application";
+                                }
+                            } catch (ClassNotFoundException ignored) {
+                                NativeLog.w(TAG, "Application class not found; using stock Application");
+                                appClassName = "android.app.Application";
                             }
-                        } catch (ClassNotFoundException ignored) {
-                            NativeLog.w(TAG, "Application class not found; using stock Application");
                         }
+                        try {
+                            application = appFactory.instantiateApplication(appCl, appClassName);
+                        } catch (ClassNotFoundException | ClassCastException e) {
+                            NativeLog.w(TAG, "Could not construct " + appClassName + " (" + e
+                                             + ") -- using stock Application");
+                            application = appFactory.instantiateApplication(
+                                    appCl, "android.app.Application");
+                        }
+                        if (application == null) {
+                            application = new Application();
+                        }
+                        Application.macapkSetProcessApplication(application);
+                    } else {
+                        if (manifest.applicationClass != null && !manifest.applicationClass.isEmpty()) {
+                            try {
+                                appClass = CLINIT_PAD > 0
+                                    ? macapkClinitPad(manifest.applicationClass, appCl, CLINIT_PAD)
+                                    : Class.forName(manifest.applicationClass, true, appCl);
+                                if (!Application.class.isAssignableFrom(appClass)) {
+                                    NativeLog.w(TAG, "Application class " + manifest.applicationClass +
+                                                      " does not extend android.app.Application; falling back");
+                                    appClass = Application.class;
+                                }
+                            } catch (ClassNotFoundException ignored) {
+                                NativeLog.w(TAG, "Application class not found; using stock Application");
+                            }
+                        }
+                        application = (Application) appClass.getDeclaredConstructor().newInstance();
                     }
-                    application = (Application) appClass.getDeclaredConstructor().newInstance();
                 }
                 application.macapkInit(manifest.packageName, filesDir, cacheDir, assets, resources);
                 application.macapkSetClassLoader(appCl);
@@ -3909,15 +3947,15 @@ public final class Boot {
                         continue;
                     }
                 }
-                Class<?> cls = Class.forName(entry.name, true, cl);
-                Object instance = cls.getDeclaredConstructor().newInstance();
-                if (!(instance instanceof android.content.ContentProvider)) {
+                android.app.AppComponentFactory factory =
+                    android.app.ActivityThread.currentActivityThread().macapkGetAppFactory();
+                android.content.ContentProvider provider =
+                    factory.instantiateProvider(cl, entry.name);
+                if (provider == null) {
                     NativeLog.w(TAG, "provider " + entry.name
-                              + " is not a ContentProvider -- skipping");
+                              + " instantiated as null -- skipping");
                     continue;
                 }
-                android.content.ContentProvider provider =
-                    (android.content.ContentProvider) instance;
                 android.content.pm.ProviderInfo info =
                     new android.content.pm.ProviderInfo();
                 // The STRING a "@string/x" android:authorities names, as AOSP's

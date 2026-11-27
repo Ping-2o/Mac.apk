@@ -5334,7 +5334,11 @@ public final class MacApkPackageManager extends PackageManager {
         info.permission              = emptyToNull(appAttr("permission"));
         info.manageSpaceActivityName = emptyToNull(appAttr("manageSpaceActivity"));
         info.backupAgentName         = emptyToNull(appAttr("backupAgent"));
-        info.appComponentFactory     = emptyToNull(appAttr("appComponentFactory"));
+        String acf = emptyToNull(appAttr("appComponentFactory"));
+        if (acf != null && acf.startsWith(".") && this.packageName != null) {
+            acf = this.packageName + acf;
+        }
+        info.appComponentFactory     = acf;
         info.descriptionRes          = resolveResRef(appAttr("description"), "string");
         // StorageManager.UUID_DEFAULT -- the UUID of internal ("private")
         // storage, which is the volume every Mac.apk app's data lives on.

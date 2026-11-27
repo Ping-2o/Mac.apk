@@ -344,7 +344,7 @@ public final class ServiceRegistry {
 
     /** The actual create-then-dispatch, always on the main thread. */
     private static Service startNow(Context ctx, Intent intent, String cls) {
-        Service svc = ensure(ctx, cls);
+        Service svc = ensure(ctx, cls, intent);
         if (svc == null) return null;
         sStartRequested.add(cls);
         int startId = sStartId.incrementAndGet();
@@ -385,7 +385,7 @@ public final class ServiceRegistry {
     public static android.os.IBinder bind(Context ctx, Intent intent) {
         String cls = classNameOf(intent);
         if (cls == null) return null;
-        Service svc = ensure(ctx, cls);
+        Service svc = ensure(ctx, cls, intent);
         if (svc == null) return null;
         sClientBound.add(cls);
         try { return svc.onBind(intent); }
@@ -445,7 +445,7 @@ public final class ServiceRegistry {
      *  lifecycle callback there, and androidx asserts it. */
     public static Service ensureLive(Context ctx, String className) {
         if (className == null) return null;
-        return ensure(ctx, className);
+        return ensure(ctx, className, null);
     }
 
     /** JobServiceContext's bind: the job's service, created if needed, held
@@ -542,7 +542,7 @@ public final class ServiceRegistry {
      *  lifecycle" -- that is now backwards: as of v1.0.834 the JobScheduler
      *  comes THROUGH here, via ensureLive, precisely so there is one
      *  instance per component rather than two competing create paths.) */
-    private static Service ensure(Context ctx, String cls) {
+    private static Service ensure(Context ctx, String cls, Intent intent) {
         Service existing = sLive.get(cls);
         if (existing != null) return existing;
         // GATE-MUTANT(svcstop:drain) begin
@@ -558,14 +558,15 @@ public final class ServiceRegistry {
         }
         try {
             ClassLoader cl = Thread.currentThread().getContextClassLoader();
+            if (cl == null) cl = com.macapk.loader.ActivityHost.macapkAppClassLoader();
             if (cl == null) cl = ServiceRegistry.class.getClassLoader();
-            Class<?> svcClass = Class.forName(cls, true, cl);
-            Object obj = svcClass.getDeclaredConstructor().newInstance();
-            if (!(obj instanceof Service)) {
-                log("instantiate", cls, new IllegalStateException("not a Service"));
+            Service svc = ActivityThread.currentActivityThread()
+                    .macapkGetAppFactory()
+                    .instantiateService(cl, cls, intent);
+            if (svc == null) {
+                log("instantiate", cls, new IllegalStateException("instantiateService returned null"));
                 return null;
             }
-            Service svc = (Service) obj;
             // Attach a base context so getApplicationContext()/getResources()
             // work inside the Service. Prefer the caller's application
             // context; fall back to the singleton Application.
