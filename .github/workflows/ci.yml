@@ -12,7 +12,10 @@
 #              MACAPK_LOG_LEVEL=99 keeps NativeLog's native print() off a
 #              JVM that has no native runtime; see NativeLog.java.
 #
-#   macos   -- macos-latest (Apple Silicon). Full native runtime + launcher
+#   macos   -- macos-15 (Apple Silicon), with the image's newest Xcode
+#              xcode-selected (26.x: SDK macOS 26.x, so runtime/CMakeLists.txt's
+#              26.0 deployment target applies cleanly and scripts/sdk_fallback.sh's
+#              interim fallback stays quiet). Full native runtime + launcher
 #              bundle, the way a contributor's `runtime/scripts/build.sh`
 #              runs it. Skipped when the push only touches docs, since no
 #              byte of the build reads them. Homebrew supplies the keg
@@ -81,8 +84,8 @@ jobs:
               -cp ci-out/test:ci-out/classes LayerColorFilterTest
 
   macos:
-    name: Native runtime + launcher bundle (macos-latest)
-    runs-on: macos-latest
+    name: Native runtime + launcher bundle (macos-15, latest Xcode)
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +109,15 @@ jobs:
           else
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Select the latest Xcode
+        if: steps.changes.outputs.docs_only != 'true'
+        run: |
+          LATEST="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Selecting $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer"
+          xcodebuild -version
+          clang --version | head -1
 
       - name: Install Homebrew dependencies
         if: steps.changes.outputs.docs_only != 'true'
