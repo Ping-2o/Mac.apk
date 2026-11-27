@@ -233,7 +233,15 @@ while IFS= read -r src; do
     fi
     name="$(basename "$src")"
     cp -f "$src" "$JRE_LIB/$name"
-    codesign --remove-signature "$JRE_LIB/$name" 2>/dev/null || true
+    # Normalize with a fresh ad-hoc signature instead of stripping. The old
+    # `codesign --remove-signature` left __LINKEDIT's filesize claiming the
+    # freed blob on the CI runners' codesign, and Xcode 26's install_name_tool
+    # then aborted on the very first closure member (libgif.dylib) with
+    # "fatal error: file not in an order that can be processed (link edit
+    # information does not fill the __LINKEDIT segment)". See
+    # scripts/stage_angle_vulkan.sh for the full mechanism; the re-sign at the
+    # bottom of the pass-2 loop makes these validly signed again.
+    codesign --force --sign - --timestamp=none "$JRE_LIB/$name" 2>/dev/null || true
     install_name_tool -id "@rpath/$name" "$JRE_LIB/$name"
     if ! otool -l "$JRE_LIB/$name" | grep -A2 LC_RPATH | grep -q "@loader_path"; then
         install_name_tool -add_rpath "@loader_path/." "$JRE_LIB/$name"
