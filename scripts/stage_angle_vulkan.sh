@@ -41,32 +41,31 @@ for f in libvulkan.dylib libMoltenVK.dylib MoltenVK_icd.json; do
     fi
 done
 
-# Strip any inherited code signature BEFORE rewriting install names. MoltenVK
-# ships signed and is a fat binary, so install_name_tool would otherwise warn
-# "changes ... will invalidate the code signature" once per architecture per
-# invocation. Stripping first makes the rewrite clean; we re-sign ad-hoc at the
-# end of this script, so the staged dylibs still end up validly signed.
+# Normalize the inherited signature BEFORE rewriting install names. The old
+# flow STRIPPED the signature here (to silence install_name_tool's per-arch
+# "changes ... will invalidate the code signature" warnings); we re-sign
+# ad-hoc at the end of this script anyway, so the staged dylibs always ended
+# up validly signed.
 #
-# ⚠ Xcode 26 note (CI, macos-15 + Xcode 26.3, 2026-11-27): ANGLE's committed
-# libvulkan.dylib is LINKER-SIGNED (flags "adhoc,linker-signed"), and Xcode
-# 26's codesign does not fully strip a linker-signed signature --
-# --remove-signature leaves the LC_CODE_SIGNATURE behind, and the new
-# install_name_tool then ABORTS where it used to only warn: "fatal error: file
-# not in an order that can be processed (link edit information does not fill
-# the __LINKEDIT segment)". Force a plain ad-hoc signature FIRST (-f replaces
-# a linker-signed one and rewrites __LINKEDIT consistently), strip that, and
-# VERIFY the result is actually unsigned instead of trusting the swallowed rc
-# -- the old bare `codesign --remove-signature || true` is what hid this on
-# CI until the build died at the first -id rewrite below.
+# ⚠ Xcode 26 note (CI, 2026-11-27): stripping is what BROKE the build there.
+# `codesign --remove-signature` on the runner's codesign frees the signature
+# blob without shrinking __LINKEDIT's filesize to match, and Xcode 26's
+# install_name_tool then ABORTS where it used to only warn: "fatal error:
+# file not in an order that can be processed (link edit information does not
+# fill the __LINKEDIT segment)". Every dev box kept working because its
+# codesign shrinks the segment on strip. Meanwhile CMake's own POST_BUILD
+# edits libGLESv2/libEGL -- SIGNED, signature filling __LINKEDIT exactly --
+# on the very same CI runs and succeeds. So the state install_name_tool
+# edits reliably is a CONSISTENT signature, not an absent one: re-sign
+# ad-hoc first (-f also replaces the committed libvulkan's ld-emitted
+# "adhoc,linker-signed" signature), edit the signed dylibs (invalidating
+# warnings return; they are noise about something the final re-sign below
+# fixes), and never strip.
 for f in libvulkan.dylib libMoltenVK.dylib; do
     [ -f "$DEST/$f" ] || continue
-    codesign --force --sign - --timestamp=none "$DEST/$f" 2>/dev/null || true
-    codesign --remove-signature "$DEST/$f" 2>/dev/null || true
-    if codesign -dv "$DEST/$f" >/dev/null 2>&1; then
-        echo "  [stage-vulkan] ERROR: $f still carries a code signature after" >&2
-        echo "  [stage-vulkan]        force-sign + remove -- install_name_tool will" >&2
-        echo "  [stage-vulkan]        refuse to edit it; check the codesign steps above" >&2
-        exit 1
+    if ! codesign --force --sign - --timestamp=none "$DEST/$f" 2>/dev/null; then
+        echo "  [stage-vulkan] WARN: could not ad-hoc re-sign $f before the" >&2
+        echo "  [stage-vulkan]        install-name edits; continuing on the inherited signature" >&2
     fi
 done
 

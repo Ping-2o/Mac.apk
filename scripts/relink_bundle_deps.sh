@@ -115,16 +115,22 @@ add_rpath_if_missing() {  # add_rpath_if_missing <binary> <path>
 delete_rpath_if_present() {  # delete_rpath_if_present <binary> <path>
     has_rpath "$1" "$2" && install_name_tool -delete_rpath "$2" "$1" 2>/dev/null || true
 }
-# Drop the ad-hoc signature BEFORE any install_name_tool edit. Every such edit
-# on a signed binary prints "changes being made to the file will invalidate the
-# code signature", and each of these binaries is unconditionally re-signed a few
-# lines later -- so the warnings were noise about something already handled, and
-# noise that trains you to skim past a real signing failure. Removing the
-# signature we are about to replace kills them at the source instead of
-# filtering the text and hoping the re-sign still happens. Same idiom the
-# libcapstone/libpng blocks below already used.
-unsign_before_edit() {  # unsign_before_edit <binary>
-    codesign --remove-signature "$1" 2>/dev/null || true
+# Normalize the signature BEFORE any install_name_tool edit: force a plain
+# ad-hoc one. This used to STRIP the signature instead -- the edits print
+# "changes being made to the file will invalidate the code signature" either
+# way, and every one of these binaries is unconditionally re-signed a few
+# lines later, so the warnings were noise about something already handled.
+# ⚠ Xcode 26 (CI, 2026-11-27): the strip is no longer survivable there.
+# The runner's codesign frees the signature blob on --remove-signature but
+# leaves __LINKEDIT's filesize claiming it, and Xcode 26's install_name_tool
+# then ABORTS where it used to only warn: "fatal error: file not in an order
+# that can be processed (link edit information does not fill the __LINKEDIT
+# segment)". Re-signing first leaves install_name_tool a CONSISTENT
+# signature to edit through (the same state CMake's own libGLESv2/libEGL
+# POST_BUILD edits are in, which the same CI runs process fine); the edits
+# invalidate it and the resign_plain calls below make it valid again.
+unsign_before_edit() {  # kept name; see comment above -- it now force-signs, not strips
+    codesign --force --sign - --timestamp=none "$1" 2>/dev/null || true
 }
 resign_plain() {  # resign_plain <binary> <label>
     if codesign --force --sign - --timestamp=none "$1" 2>/dev/null \
@@ -141,7 +147,7 @@ resign_plain() {  # resign_plain <binary> <label>
 # dependents (the shim needs both; the translator needs capstone only) --
 if [ -f "$CAPSTONE_SRC" ]; then
     cp -f "$CAPSTONE_SRC" "$BIN_DIR/libcapstone.5.dylib"
-    codesign --remove-signature "$BIN_DIR/libcapstone.5.dylib" 2>/dev/null || true
+    unsign_before_edit "$BIN_DIR/libcapstone.5.dylib"
     install_name_tool -id "@rpath/libcapstone.5.dylib" "$BIN_DIR/libcapstone.5.dylib"
     resign_plain "$BIN_DIR/libcapstone.5.dylib" "bin/libcapstone.5.dylib"
     echo "  Staged bin/libcapstone.5.dylib: $(du -h "$BIN_DIR/libcapstone.5.dylib" | cut -f1)"
@@ -150,7 +156,7 @@ else
 fi
 if [ -f "$LIBPNG_SRC" ]; then
     cp -f "$LIBPNG_SRC" "$BIN_DIR/libpng16.16.dylib"
-    codesign --remove-signature "$BIN_DIR/libpng16.16.dylib" 2>/dev/null || true
+    unsign_before_edit "$BIN_DIR/libpng16.16.dylib"
     install_name_tool -id "@rpath/libpng16.16.dylib" "$BIN_DIR/libpng16.16.dylib"
     resign_plain "$BIN_DIR/libpng16.16.dylib" "bin/libpng16.16.dylib"
     echo "  Staged bin/libpng16.16.dylib: $(du -h "$BIN_DIR/libpng16.16.dylib" | cut -f1)"
@@ -204,15 +210,13 @@ fi
 # Resources/jre/. ----------------------------------------------------------
 RUNTIME_BIN="$RES_DIR/macapk-runtime"
 if [ -f "$RUNTIME_BIN" ] && [ -f "$JRE_DIR/lib/server/libjvm.dylib" ]; then
-    # Drop the ad-hoc signature FIRST, same idiom as the libcapstone/libpng
-    # blocks above. Every install_name_tool edit below otherwise prints
+    # Force a plain ad-hoc signature FIRST, same idiom as the
+    # libcapstone/libpng blocks above and for the same Xcode 26 reason (see
+    # unsign_before_edit). Every install_name_tool edit below still prints
     # "changes being made to the file will invalidate the code signature",
-    # four times, on a binary we unconditionally re-sign ~10 lines later --
-    # so the warnings were noise about something already handled, and noise
-    # that trains you to skim past a real signing failure. Removing the
-    # signature we are about to replace makes them go away at the source
-    # rather than filtering the text and hoping the re-sign still happens.
-    codesign --remove-signature "$RUNTIME_BIN" 2>/dev/null || true
+    # on a binary we unconditionally re-sign ~10 lines later -- noise about
+    # something already handled.
+    unsign_before_edit "$RUNTIME_BIN"
 
     add_rpath_if_missing "$RUNTIME_BIN" "@executable_path/jre/lib/server"
     add_rpath_if_missing "$RUNTIME_BIN" "@executable_path/jre/lib"
