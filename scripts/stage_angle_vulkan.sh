@@ -46,8 +46,28 @@ done
 # "changes ... will invalidate the code signature" once per architecture per
 # invocation. Stripping first makes the rewrite clean; we re-sign ad-hoc at the
 # end of this script, so the staged dylibs still end up validly signed.
+#
+# ⚠ Xcode 26 note (CI, macos-15 + Xcode 26.3, 2026-11-27): ANGLE's committed
+# libvulkan.dylib is LINKER-SIGNED (flags "adhoc,linker-signed"), and Xcode
+# 26's codesign does not fully strip a linker-signed signature --
+# --remove-signature leaves the LC_CODE_SIGNATURE behind, and the new
+# install_name_tool then ABORTS where it used to only warn: "fatal error: file
+# not in an order that can be processed (link edit information does not fill
+# the __LINKEDIT segment)". Force a plain ad-hoc signature FIRST (-f replaces
+# a linker-signed one and rewrites __LINKEDIT consistently), strip that, and
+# VERIFY the result is actually unsigned instead of trusting the swallowed rc
+# -- the old bare `codesign --remove-signature || true` is what hid this on
+# CI until the build died at the first -id rewrite below.
 for f in libvulkan.dylib libMoltenVK.dylib; do
-    [ -f "$DEST/$f" ] && codesign --remove-signature "$DEST/$f" 2>/dev/null || true
+    [ -f "$DEST/$f" ] || continue
+    codesign --force --sign - --timestamp=none "$DEST/$f" 2>/dev/null || true
+    codesign --remove-signature "$DEST/$f" 2>/dev/null || true
+    if codesign -dv "$DEST/$f" >/dev/null 2>&1; then
+        echo "  [stage-vulkan] ERROR: $f still carries a code signature after" >&2
+        echo "  [stage-vulkan]        force-sign + remove -- install_name_tool will" >&2
+        echo "  [stage-vulkan]        refuse to edit it; check the codesign steps above" >&2
+        exit 1
+    fi
 done
 
 # Give the staged dylibs @rpath ids.
