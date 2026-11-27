@@ -12,10 +12,7 @@
 #              MACAPK_LOG_LEVEL=99 keeps NativeLog's native print() off a
 #              JVM that has no native runtime; see NativeLog.java.
 #
-#   macos   -- the xcode-27 image (Apple Silicon, macOS 26 base, Xcode 27 --
-#              the toolchain runtime/CMakeLists.txt's 26.0 deployment target
-#              and scripts/sdk_fallback.sh's interim fallback were waiting
-#              for). Full native runtime + launcher
+#   macos   -- macos-latest (Apple Silicon). Full native runtime + launcher
 #              bundle, the way a contributor's `runtime/scripts/build.sh`
 #              runs it. Skipped when the push only touches docs, since no
 #              byte of the build reads them. Homebrew supplies the keg
@@ -84,8 +81,8 @@ jobs:
               -cp ci-out/test:ci-out/classes LayerColorFilterTest
 
   macos:
-    name: Native runtime + launcher bundle (xcode-27)
-    runs-on: xcode-27
+    name: Native runtime + launcher bundle (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
