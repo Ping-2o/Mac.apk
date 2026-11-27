@@ -86,6 +86,10 @@ jobs:
   macos:
     name: Native runtime + launcher bundle (macos-15, latest Xcode)
     runs-on: macos-15
+    # The publish step below tags the rolling `alpha` release on this repo,
+    # which needs more than the default read-only GITHUB_TOKEN.
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -179,3 +183,51 @@ jobs:
       - name: ccache stats
         if: steps.changes.outputs.docs_only != 'true'
         run: ccache --show-stats || true
+
+      # ---- Publish the alpha build ----
+      # ditto (not zip) so the bundle's ad-hoc signatures, symlinks and
+      # Mach-O layout survive the archive intact. The workflow artifact is
+      # uploaded on every run (PRs included); main pushes additionally
+      # publish it as the rolling `alpha` pre-release, deleted and recreated
+      # each build so the tag moves with the code and the download URL
+      # (Mac.apk-alpha.zip) stays stable.
+      - name: Zip the bundle
+        if: steps.changes.outputs.docs_only != 'true'
+        run: |
+          VERSION="$(cat VERSION)"
+          ditto -c -k --sequesterRsrc --keepParent build/Mac.apk.app Mac.apk-alpha.zip
+          du -h Mac.apk-alpha.zip
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        if: steps.changes.outputs.docs_only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mac.apk-alpha
+          path: Mac.apk-alpha.zip
+          retention-days: 14
+
+      - name: Publish the alpha release
+        if: >-
+          steps.changes.outputs.docs_only != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="$(mktemp)"
+          cat > "$NOTES" <<EOF
+          Auto-built alpha of **Mac.apk $VERSION**.
+
+          - Commit: ${GITHUB_SHA::7}
+          - CI build: [#${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})
+          - Contents: \`Mac.apk.app\` (launcher + native runtime + bundled JRE), ad-hoc signed, **not notarized**
+
+          Install: unzip, then \`xattr -dr com.apple.quarantine Mac.apk.app\` if Gatekeeper refuses
+          to open the downloaded bundle. This is an auto-built channel -- every main-branch
+          commit replaces it; expect rough edges and file issues against the commit above.
+          EOF
+          gh release delete alpha --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create alpha --repo "$GITHUB_REPOSITORY" \
+              --title "Mac.apk $VERSION alpha (build ${GITHUB_RUN_NUMBER})" \
+              --notes-file "$NOTES" --prerelease \
+              Mac.apk-alpha.zip
